@@ -1,0 +1,7 @@
+{
+  "data": {"kind": "feature_chunks", "input_path": "data/processed/monthly_time_100ms_variables/manifest.csv", "x_kind": "signed_volume", "sample": "monthly_SSE_time_100ms", "sessions": [{"name": "morning", "start": "09:30:00", "end": "11:30:00"}, {"name": "afternoon", "start": "13:00:00", "end": "14:57:00"}]},
+  "pipeline": {"processed_directory": "data/processed/monthly_time_100ms_variables", "output_directory": "outputs/monthly_time_100ms"},
+  "model": {"var_lags": 5, "newey_west_bandwidth": 5},
+  "forecast": {"enabled": false},
+  "sampling": {"scheme": "time_100ms", "time_step_ms": 100, "source": "full_event_replay", "x": "signed_volume_shares"}
+}

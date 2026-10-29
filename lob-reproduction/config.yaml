@@ -1,0 +1,33 @@
+{
+  "data": {
+    "kind": "bar_snapshot",
+    "input_path": "data/raw/backtest_lob_month_volume_20000.parquet",
+    "sessions": [
+      {"name": "morning", "start": "09:30:00", "end": "11:30:00"},
+      {"name": "afternoon", "start": "13:00:00", "end": "14:57:00"}
+    ],
+    "x_kind": "signed_volume",
+    "sample": "monthly_SSE_volume_20000"
+  },
+  "pipeline": {
+    "processed_directory": "data/processed/monthly_volume_20000_variables",
+    "output_directory": "outputs/monthly_volume_20000"
+  },
+  "model": {
+    "var_lags": 5,
+    "newey_west_bandwidth": 5
+  },
+  "forecast": {
+    "enabled": true,
+    "mode": "out_of_sample_trading_day_holdout",
+    "train_fraction": 0.7,
+    "threshold": 0.0
+  },
+  "sampling": {
+    "scheme": "volume_20000",
+    "time_seconds": 3,
+    "volume_threshold": 20000,
+    "source": "full_event_replay",
+    "x": "signed_volume_shares"
+  }
+}

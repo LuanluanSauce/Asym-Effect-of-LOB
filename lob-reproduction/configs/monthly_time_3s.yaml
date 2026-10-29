@@ -1,0 +1,7 @@
+{
+  "data": {"kind": "bar_snapshot", "input_path": "data/raw/backtest_lob_month_time_3s.parquet", "x_kind": "signed_volume", "sample": "monthly_SSE_time_3s", "sessions": [{"name": "morning", "start": "09:30:00", "end": "11:30:00"}, {"name": "afternoon", "start": "13:00:00", "end": "14:57:00"}]},
+  "pipeline": {"processed_directory": "data/processed/monthly_time_3s_variables", "output_directory": "outputs/monthly_time_3s"},
+  "model": {"var_lags": 5, "newey_west_bandwidth": 5},
+  "forecast": {"enabled": false},
+  "sampling": {"scheme": "time_3s", "time_step_ms": 3000, "source": "full_event_replay", "x": "signed_volume_shares"}
+}

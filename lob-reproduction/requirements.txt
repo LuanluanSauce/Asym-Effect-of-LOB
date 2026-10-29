@@ -1,0 +1,5 @@
+numpy>=1.25,<3
+pandas>=2.0,<3
+scipy>=1.10,<2
+pyarrow>=14,<26
+matplotlib>=3.7,<4
