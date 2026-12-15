@@ -22,7 +22,7 @@ from .hypothesis_tests import (
 from .paper_tables import export_paper_tables
 from .signals import returns_to_signals
 from .streaming_estimation import StreamingOLS, system_blocks
-from .variables import compute_variables
+from .variables import compute_variables, validate_slope_levels
 
 
 def peak_working_set_mb() -> float | None:
@@ -68,12 +68,28 @@ def _forecast_block(data: pd.DataFrame, lags: int):
 
 def run_chunked_pipeline(config: dict, root: Path) -> dict:
     started = time.perf_counter()
+    model_config = config.get("model", {})
+    low_levels = validate_slope_levels(model_config.get("slope_low_levels", [1, 5]), "slope_low_levels")
+    high_levels = validate_slope_levels(model_config.get("slope_high_levels", [5, 20]), "slope_high_levels")
+    slope_metadata = {"slope_low_levels": list(low_levels), "slope_high_levels": list(high_levels),
+                      "canonical_slope_names": "fixed low/high slots; use these endpoints, not column suffixes"}
     feature_input = config["data"]["kind"] == "feature_chunks"
     if not feature_input:
         assert_post_trade_snapshots(config["data"]["kind"])
     input_path = root / config["data"]["input_path"]
     feature_directory = root / config["pipeline"]["processed_directory"]
     output = root / config["pipeline"]["output_directory"]
+    if feature_input:
+        # Compact inputs do not contain levels 2..20, so never silently claim
+        # to recompute alternative slopes from an old default feature cache.
+        metadata_path = input_path.parent / "feature_metadata.json"
+        feature_metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else None
+        if feature_metadata is None:
+            if low_levels != (1, 5) or high_levels != (5, 20):
+                raise ValueError("Alternative slopes require matching feature_metadata.json; rebuild from raw depth")
+        elif any(feature_metadata.get(key) != slope_metadata[key]
+                 for key in ("slope_low_levels", "slope_high_levels")):
+            raise ValueError("Configured slope levels differ from precomputed feature metadata")
     for directory in (feature_directory, output / "coefficients", output / "hypothesis_tests", output / "signals"):
         directory.mkdir(parents=True, exist_ok=True)
     source_manifest = None
@@ -123,6 +139,7 @@ def run_chunked_pipeline(config: dict, root: Path) -> dict:
         data = raw if feature_input else compute_variables(
             assign_trading_sessions(raw, config["data"]["sessions"]),
             x_kind=config["data"].get("x_kind", "sign"),
+            low_levels=low_levels, high_levels=high_levels,
         )
         del raw
         date = str(data["date"].iloc[0])
@@ -161,6 +178,9 @@ def run_chunked_pipeline(config: dict, root: Path) -> dict:
 
     manifest_frame = pd.DataFrame(manifest).sort_values(["symbol", "date"])
     manifest_frame.to_csv(feature_directory / "manifest.csv", index=False)
+    if not feature_input:
+        (feature_directory / "feature_metadata.json").write_text(
+            json.dumps(slope_metadata, ensure_ascii=False, indent=2), encoding="utf-8")
     quality_frame = pd.DataFrame(quality)
     quality_frame.to_csv(output / "data_quality_by_day.csv", index=False)
     quality_frame.groupby("symbol", sort=False).agg(
@@ -265,6 +285,9 @@ def run_chunked_pipeline(config: dict, root: Path) -> dict:
         "stock_days": len(manifest), "dates": dates, "max_chunk_rows": max_chunk_rows,
         "raw_month_loaded_at_once": False, "processed_directory": str(feature_directory.relative_to(root)),
         "signal_rows": signal_rows, "var_lags": lags, "newey_west_bandwidth": bandwidth,
+        **slope_metadata,
+        "feature_slope_metadata": ("verified" if feature_input and feature_metadata is not None
+                                   else "legacy_defaults_assumed" if feature_input else "computed_from_raw"),
         "estimation": "per-stock pooled month, two-pass QR OLS and segmented Bartlett HAC",
         "hypothesis_distribution": "asymptotic Wald chi-square; F=W/q also reported",
         "same_direction_filter": "none; causal run length/duration recorded",

@@ -20,6 +20,8 @@ FEATURE_COLUMNS = [
     "same_direction_run_length", "same_direction_elapsed_ms",
     "bar_start", "bar_end", "bar_type", "bar_trade_count", "volume_overshoot",
     "source_trade_seq",
+    "bid_price_1", "ask_price_1", "bid_qty_1", "ask_qty_1",
+    "best_quote_valid", "bid_ask_spread", "relative_spread", "trade_amount",
 ]
 
 

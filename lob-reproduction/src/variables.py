@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from numbers import Integral
+
 import numpy as np
 import pandas as pd
 
@@ -46,17 +48,55 @@ def _row_validation(df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
     return text.eq(""), text
 
 
-def compute_variables(snapshots: pd.DataFrame, x_kind: str = "sign") -> pd.DataFrame:
+def validate_slope_levels(levels: tuple[int, int], name: str = "levels") -> tuple[int, int]:
+    """Reject malformed, fractional or out-of-book endpoints before computation."""
+    if not isinstance(levels, (tuple, list)) or len(levels) != 2:
+        raise ValueError(f"{name} must contain two integer levels with 1 <= lo < hi <= 20")
+    lo, hi = levels
+    if (any(isinstance(value, bool) or not isinstance(value, Integral) for value in levels)
+            or not 1 <= lo < hi <= 20):
+        raise ValueError(f"{name} must contain two integer levels with 1 <= lo < hi <= 20")
+    return int(lo), int(hi)
+
+
+def compute_variables(
+    snapshots: pd.DataFrame,
+    x_kind: str = "sign",
+    low_levels: tuple[int, int] = (1, 5),
+    high_levels: tuple[int, int] = (5, 20),
+) -> pd.DataFrame:
     """Compute paper variables while retaining an explicit invalid-row audit.
 
     Invalid books remain in the output with `book_valid=False`, an
     `invalid_reason`, and NaN derived book variables. Returns and lags are never
-    constructed across symbol/day boundaries.
+    constructed across symbol/day boundaries. Canonical slope column names
+    identify the low/high model slots, even for alternative level definitions;
+    run metadata must therefore accompany any non-default experiment.
     """
+    low_levels = validate_slope_levels(low_levels, "low_levels")
+    high_levels = validate_slope_levels(high_levels, "high_levels")
     out = prepare_snapshots(snapshots, x_kind=x_kind)
     valid, reason = _row_validation(out)
     out["book_valid"] = valid
     out["invalid_reason"] = reason
+
+    # Best quotes remain usable when only distant depth is missing. Do not
+    # change the historical full-book mask used for midquote returns below.
+    quotes = out[["bid_price_1", "ask_price_1", "bid_qty_1", "ask_qty_1"]].to_numpy(dtype=float)
+    out["best_quote_valid"] = (
+        np.isfinite(quotes).all(axis=1) & (quotes > 0).all(axis=1)
+        & out["ask_price_1"].gt(out["bid_price_1"]).to_numpy()
+    )
+    out["bid_ask_spread"] = (
+        out["ask_price_1"] - out["bid_price_1"]
+    ).where(out["best_quote_valid"])
+    quote_mid = (out["ask_price_1"] + out["bid_price_1"]) / 2.0
+    out["relative_spread"] = out["bid_ask_spread"] / quote_mid.where(out["best_quote_valid"])
+    if {"trade_price", "trade_quantity"}.issubset(out.columns):
+        out["trade_amount"] = (
+            pd.to_numeric(out["trade_price"], errors="coerce")
+            * pd.to_numeric(out["trade_quantity"], errors="coerce")
+        )
 
     out["midquote"] = (out["ask_price_1"] + out["bid_price_1"]) / 2.0
     out.loc[~valid, "midquote"] = np.nan
@@ -81,10 +121,11 @@ def compute_variables(snapshots: pd.DataFrame, x_kind: str = "sign") -> pd.DataF
 
     raw_names = {}
     for side in ("ask", "bid"):
-        for lower, upper in ((1, 5), (5, 20)):
-            name = f"slope_{side}_{lower}_{upper}"
+        for (lower, upper), slot in zip((low_levels, high_levels), ((1, 5), (5, 20))):
+            # Preserve the four historical raw/log column slots downstream.
+            name = f"slope_{side}_{slot[0]}_{slot[1]}"
             out[name] = _slope(out, side, lower, upper)
-            raw_names[(side, lower, upper)] = name
+            raw_names[(side, *slot)] = name
             expected = out[name] > 0 if side == "ask" else out[name] < 0
             invalid = ~np.isfinite(out[name]) | ~expected
             out.loc[invalid, "book_valid"] = False
