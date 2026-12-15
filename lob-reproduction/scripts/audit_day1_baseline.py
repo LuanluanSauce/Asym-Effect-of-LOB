@@ -47,6 +47,10 @@ def directory_summary(relative: str) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verify', action='store_true')
+    parser.add_argument('--verification-output', type=Path,
+                        help='Store verification outside Day 1 (default unchanged)')
+    parser.add_argument('--allow-new-directory', type=Path, action='append', default=[],
+                        help='Allow new files only here; never exempts frozen files')
     args = parser.parse_args()
     AUDIT.mkdir(parents=True, exist_ok=True)
     if args.verify:
@@ -59,11 +63,23 @@ def main():
                 missing.append(entry['path'])
             elif fingerprint(path) != entry:
                 changed.append(entry['path'])
+        allowed = [(ROOT / p).resolve() for p in args.allow_new_directory]
+        if any(not p.is_relative_to((ROOT / 'outputs').resolve()) or p == (ROOT / 'outputs').resolve()
+               for p in allowed):
+            raise ValueError('Allowed new directories must be specific subdirectories of outputs')
+        permitted_new = sorted(key for key, path in current.items()
+                               if any(path.resolve().is_relative_to(p) for p in allowed))
+        unexpected = sorted(set(current) - set(permitted_new))
         result = {'verified_utc': datetime.now(timezone.utc).isoformat(),
                   'baseline_files': len(old['protected_artifacts']), 'changed': changed,
-                  'missing': missing, 'new_outside_day1_audit': sorted(current),
-                  'passed': not changed and not missing and not current}
-        (AUDIT / 'baseline_integrity_check.json').write_text(
+                  'missing': missing, 'new_outside_day1_audit': unexpected,
+                  'explicitly_permitted_new_files': permitted_new,
+                  'passed': not changed and not missing and not unexpected}
+        destination = ROOT / args.verification_output if args.verification_output else AUDIT / 'baseline_integrity_check.json'
+        if not destination.resolve().is_relative_to((ROOT / 'outputs').resolve()):
+            raise ValueError('Verification output must stay under outputs')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         print(json.dumps(result, ensure_ascii=False), flush=True)
         if not result['passed']:
