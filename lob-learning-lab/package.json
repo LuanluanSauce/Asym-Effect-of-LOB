@@ -1,0 +1,7 @@
+{
+  "name": "lob-learning-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {"build": "python build.py", "test": "node verify.mjs"},
+  "devDependencies": {"playwright-core": "1.58.2"}
+}

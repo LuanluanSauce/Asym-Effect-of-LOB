@@ -1,0 +1,5 @@
+site-deploy.tar.gz
+qa-*.png
+qa-*.json
+__pycache__/
+node_modules/

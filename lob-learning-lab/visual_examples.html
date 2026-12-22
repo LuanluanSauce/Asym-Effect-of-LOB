@@ -1,0 +1,125 @@
+<template data-stage="1">
+  <p class="example-warning">公开教学版只使用虚构的小例子，不展示真实逐笔行情。“合并”是把两张表的事件排成一条时间队列，不是按行号一对一拼接。</p>
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 非真实行情</div><h4>先看原料：订单和成交是两张表</h4>
+    <p>下表是为了讲解而虚构的 3 条订单与 1 条成交。价格字段用整数表示，放大 10,000 倍；例如 <code>100000</code> 表示 10.00 元。<code>Side=3</code> 是买侧，<code>Side=1</code> 是卖侧；订单类型 <code>A</code> 表示新增。</p>
+    <div class="example-two"><div><b>原始订单表 Order：有人想买/卖，或撤回</b><div class="table-scroll"><table class="mini-table"><thead><tr><th>时间</th><th>序号</th><th>通道</th><th>侧</th><th>类型</th><th>原订单号</th><th>整数价</th><th>股数</th></tr></thead><tbody>
+      <tr><td>09:30:00.010</td><td>1</td><td>9</td><td>3</td><td>A</td><td>101</td><td>100000</td><td>300</td></tr>
+      <tr><td>09:30:00.020</td><td>2</td><td>9</td><td>1</td><td>A</td><td>201</td><td>100100</td><td>400</td></tr>
+      <tr><td>09:30:00.030</td><td>3</td><td>9</td><td>3</td><td>A</td><td>103</td><td>100100</td><td>100</td></tr>
+    </tbody></table></div></div><div><b>原始成交表 Trade：真的交换了股票</b><div class="table-scroll"><table class="mini-table"><thead><tr><th>时间</th><th>序号</th><th>通道</th><th>侧</th><th>整数价</th><th>股数</th><th>买单引用</th><th>卖单引用</th></tr></thead><tbody>
+      <tr><td>09:30:00.040</td><td>4</td><td>9</td><td>3</td><td>100100</td><td>100</td><td>103</td><td>201</td></tr>
+    </tbody></table></div></div></div>
+    <div class="example-arrow">订单表 + 成交表 <span>→</span> <code>load_merged_events</code> 按时间、业务序号、事件类型排队</div>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>合并后 EventTime</th><th>业务序号</th><th>来源</th><th>发生什么</th><th>相关订单号 / 引用</th><th>数量</th></tr></thead><tbody>
+      <tr><td>09:30:00.010</td><td>1</td><td>O</td><td>新增买单</td><td>101</td><td>300</td></tr>
+      <tr><td>09:30:00.020</td><td>2</td><td>O</td><td>新增卖单</td><td>201</td><td>400</td></tr>
+      <tr><td>09:30:00.030</td><td>3</td><td>O</td><td>新增买单</td><td>103</td><td>100</td></tr>
+      <tr><td>09:30:00.040</td><td>4</td><td>T</td><td>成交</td><td>买 103 / 卖 201</td><td>100</td></tr>
+    </tbody></table></div>
+    <p class="example-warning">这些数字全部是教学构造，不代表任何股票的真实行情。实际程序会回放每只股票每天的<strong>完整事件流</strong>，不能只拿几行节选重建盘口。</p>
+  </div>
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 完整小事件，不是真实行情</div><h4>为了看清扣单，我们再演一遍 6 行“完整的小市场”</h4>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>顺序</th><th>事件</th><th>字典里谁变了</th><th>10.00 元买盘合计</th><th>10.01 元卖盘合计</th></tr></thead><tbody>
+      <tr><td>1</td><td>买单 (5,101) 新增 300 股，10.00 元</td><td>101 剩 300</td><td>300</td><td>0</td></tr>
+      <tr><td>2</td><td>买单 (5,102) 新增 500 股，10.00 元</td><td>102 剩 500</td><td>800</td><td>0</td></tr>
+      <tr><td>3</td><td>卖单 (5,201) 新增 500 股，10.01 元</td><td>201 剩 500</td><td>800</td><td>500</td></tr>
+      <tr><td>4</td><td>买单 (5,103) 新增 100 股，10.01 元</td><td>103 剩 100</td><td>800</td><td>500</td></tr>
+      <tr class="focus-row"><td>5</td><td>103 与 201 成交 100 股</td><td>103 耗尽移除；201 剩 400</td><td>800</td><td>400</td></tr>
+      <tr><td>6</td><td>撤销 102 的 200 股</td><td>102 剩 300</td><td>600</td><td>400</td></tr>
+    </tbody></table></div>
+    <p>第 5 行成交后才拍照：<b>买一 10.00 元 / 800 股，卖一 10.01 元 / 400 股</b>。第 6 行撤单会改变内部账本，但按逐笔成交采样，<strong>不会单独多出一张成交后快照</strong>。这样就能同时看懂“逐订单字典”和“逐价格汇总表”为什么是两张不同的表。</p>
+    <div class="example-flow"><span>完整事件队伍</span><b>→</b><span>在订单字典扣掉具体订单</span><b>→</b><span>更新每个价位的股数</span><b>→</b><span>成交后输出买卖各 20 档</span></div>
+  </div>
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 接着上面的 6 个事件</div><h4>LOB 到底怎么做出来？看清三层账本</h4>
+    <p><b>LOB</b> 是 Limit Order Book（限价订单簿）：它不是交易所又来撮合一次，而是把<strong>还在排队、尚未成交或撤完的买卖委托</strong>按价格整理成一张“此刻市场还愿意以什么价格买卖”的照片。真实程序每读到一个事件，就更新下面前两层；只在连续竞价的成交后输出第三层照片。</p>
+    <div class="example-flow"><span>① 逐笔订单字典：谁还剩多少？</span><b>→</b><span>② 同价汇总：这个价位共多少？</span><b>→</b><span>③ 买卖各 20 档：离成交最近的报价有哪些？</span></div>
+    <h5>① 第 5 个事件刚成交后：逐笔订单字典</h5>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>订单键（通道号, 原订单号）</th><th>买还是卖</th><th>原报价</th><th>现在还在排队的股数</th><th>为何保留？</th></tr></thead><tbody>
+      <tr><td>(5,101)</td><td>买</td><td>10.00 元</td><td>300</td><td>未成交/撤销</td></tr>
+      <tr><td>(5,102)</td><td>买</td><td>10.00 元</td><td>500</td><td>尚未执行第 6 步撤单</td></tr>
+      <tr><td>(5,201)</td><td>卖</td><td>10.01 元</td><td>400</td><td>原有 500，成交扣了 100</td></tr>
+      <tr class="gap-row"><td>(5,103)</td><td>买</td><td>10.01 元</td><td>0，字典里已删除</td><td>100 股全部成交</td></tr>
+    </tbody></table></div>
+    <p>这里的 <code>(5,103)</code> 不是“第五档、第 103 号”：5 是交易通道号，103 是该通道里的原始订单号。成交记录点名 103 和 201，程序才知道分别扣谁；只看价位合计的 800 股，无法猜出是哪一笔订单被扣。</p>
+    <h5>② 把仍在排队的订单按“买卖方向＋价格”相加</h5>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>方向</th><th>价格</th><th>来自哪些未耗尽订单？</th><th>第 5 步成交后合计</th><th>第 6 步撤单后合计</th></tr></thead><tbody>
+      <tr><td>买</td><td>10.00 元</td><td>101 的 300 ＋ 102 的 500</td><td>800 股</td><td>600 股（102 撤 200）</td></tr>
+      <tr><td>卖</td><td>10.01 元</td><td>201 的 400</td><td>400 股</td><td>400 股</td></tr>
+    </tbody></table></div>
+    <h5>③ 在第 5 步后拍一张盘口照片：它长这样</h5>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>档位</th><th>买盘：愿意出的价</th><th>买盘股数</th><th>卖盘：愿意要的价</th><th>卖盘股数</th></tr></thead><tbody>
+      <tr class="focus-row"><td>第 1 档：离成交最近</td><td>10.00 元（买价最高）</td><td>800</td><td>10.01 元（卖价最低）</td><td>400</td></tr>
+      <tr><td>第 2 档</td><td>空</td><td>空</td><td>空</td><td>空</td></tr>
+      <tr><td>第 3～20 档</td><td>此教学例子没有更多订单</td><td>空</td><td>此教学例子没有更多订单</td><td>空</td></tr>
+    </tbody></table></div>
+    <p>买方按<strong>价格从高到低</strong>排，卖方按<strong>价格从低到高</strong>排；每边最多取前 20 个不同价格。买一和卖一之间的 0.01 元叫“价差”。原始真实数据若某边不足 20 个价位，对应远档留空；不会凭空补出挂单。</p>
+    <h5>最后写入快照文件时，一张“盘口照片”会摊平成一行</h5>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>symbol</th><th>timestamp</th><th>trade_quantity</th><th>bid_price_1</th><th>bid_qty_1</th><th>ask_price_1</th><th>ask_qty_1</th><th>bid_price_2 … ask_qty_20</th></tr></thead><tbody>
+      <tr><td>教学股票</td><td>教学时刻 t=5</td><td>100</td><td>10.00</td><td>800</td><td>10.01</td><td>400</td><td>其余价位为空</td></tr>
+    </tbody></table></div>
+    <p>真实快照还带日期、成交价、成交方向和序号等列。它不是“一笔订单一行”，而是<strong>一次成交后的整个盘口一行</strong>；后面的中间价、斜率和 VAR 模型就从这些行计算。下一步的 <code>compute_variables</code> 读的正是这张快照表。</p>
+  </div>
+</template>
+
+<template data-stage="2">
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 缩小版中间表</div><h4>输入一张盘口照片，输出一行模型变量</h4>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>观察</th><th>买一</th><th>卖一</th><th>模型中间价</th><th>模型收益率</th><th>远端 20 档</th><th>是否能算完整斜率</th></tr></thead><tbody>
+      <tr><td>t=1</td><td>10.00</td><td>10.02</td><td>10.01</td><td>首行，空</td><td>有</td><td>是</td></tr>
+      <tr><td>t=2</td><td>10.01</td><td>10.03</td><td>10.02</td><td>约 +9.99 bp</td><td>有</td><td>是</td></tr>
+      <tr class="gap-row"><td>t=3</td><td>10.01</td><td>10.03</td><td>空（虽可看见买卖一）</td><td>空；不能写成 0 bp</td><td>缺档</td><td>否，标记坏行</td></tr>
+      <tr class="gap-row"><td>t=4</td><td>10.01</td><td>10.03</td><td>10.02</td><td>空；上一行 t=3 无效</td><td>有</td><td>斜率可算，但收益率缺失</td></tr>
+      <tr><td>t=5</td><td>10.01</td><td>10.03</td><td>10.02</td><td>0 bp；与有效 t=4 比</td><td>有</td><td>是</td></tr>
+    </tbody></table></div>
+    <p>这里 bp 是基点，1 bp＝0.01%。<code>compute_variables</code> 对 <b>t=3</b> 的处理尤其要紧：虽然买卖一仍可单独用于价差诊断，但这个模型要求完整 20 档，因而把该行的<strong>模型中间价与收益率设为空值</strong>，不是把看起来没变的报价算成 0 收益。收益率要拿当前模型中间价与<strong>紧邻上一张</strong>的模型中间价比较，所以 t=4 也没有收益率；t=5 才重新得到有效收益率。紧凑表还会有四个斜率对数、交易方向 <i>x</i>、有效标志和无效原因。</p>
+    <div class="example-flow"><span>80 列买卖盘口</span><b>→</b><span>中间价、收益率、四个斜率、方向</span><b>→</b><span>一天一只股票的小变量块</span></div>
+  </div>
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 回归设计表</div><h4>VAR 的一行 X 和 y 到底长什么样？</h4>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>目标行</th><th>常数</th><th>当前方向</th><th>收益率过去 5 行</th><th>方向过去 5 行</th><th>四个斜率各过去 5 行</th><th>y：当前收益率</th><th>进入回归？</th></tr></thead><tbody>
+      <tr class="gap-row"><td>t=6</td><td>1</td><td>+1</td><td>r₅,r₄,r₃,r₂,r₁：r₁、r₃、r₄ 空</td><td>x₅,…,x₁</td><td>其中 t=3 的斜率空</td><td>r₆</td><td>否</td></tr>
+      <tr class="gap-row"><td>t=7</td><td>1</td><td>−1</td><td>r₆,r₅,r₄,r₃,r₂：含 r₃、r₄</td><td>x₆,…,x₂</td><td>其中 t=3 的斜率空</td><td>r₇</td><td>否</td></tr>
+      <tr class="gap-row"><td>t=9</td><td>1</td><td>+1</td><td>r₈,r₇,r₆,r₅,r₄：仍含 r₄</td><td>x₈,…,x₄</td><td>斜率已齐，但收益率未齐</td><td>r₉</td><td>否</td></tr>
+      <tr class="focus-row"><td>t=10</td><td>1</td><td>+1</td><td>r₉,r₈,r₇,r₆,r₅：全有效</td><td>x₉,…,x₅</td><td>四种斜率 × 五个过去时点＝20 个有效数</td><td>r₁₀ 有效</td><td>是，假设 t=5～10 都在同一时段且有效</td></tr>
+    </tbody></table></div>
+    <p><b>你指出得对：原表把 t=6 写成可用，是错的。</b>t=8 也含有坏历史，同样排除；要一直等到 t=10，过去五行才全部落在 t=5～9 的有效区间内。程序先在完整时间序列上做“向后移一格、两格……五格”，<strong>再筛掉含空值的题目</strong>，所以不会删掉 t=3 后把 t=2 与 t=4 假装成相邻。<b>X</b> 是线索表，<b>y</b> 是当前要解释的收益率；收益率方程共有 1 个常数＋1 个当前方向＋6×5 个历史数。OLS 求这些线索前面的系数。此表只画收益率方程；方向方程不放自己的当前方向。</p>
+  </div>
+</template>
+
+<template data-stage="3">
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 非项目实测结果</div><h4>同一批新题上，比“只看近端”与“再加远端”</h4>
+    <div class="example-flow"><span>前 10 个交易日训练</span><b>→</b><span>当天只能看已知线索</span><b>→</b><span>目标日真实结果用于对答案</span></div>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>题目</th><th>真实变化（bp）</th><th>M2 只加近端：预测</th><th>M3 再加远端：预测</th><th>M2 平方误差</th><th>M3 平方误差</th></tr></thead><tbody>
+      <tr><td>1</td><td>+2</td><td>+1</td><td>+1.5</td><td>1</td><td>0.25</td></tr>
+      <tr><td>2</td><td>0</td><td>+1</td><td>+0.5</td><td>1</td><td>0.25</td></tr>
+      <tr><td>3</td><td>−1</td><td>−1</td><td>−0.5</td><td>0</td><td>0.25</td></tr>
+      <tr><td>4</td><td>+3</td><td>+1</td><td>+2</td><td>4</td><td>1</td></tr>
+      <tr class="focus-row"><td>合计 / 平均</td><td>—</td><td>—</td><td>—</td><td>SSE=6，MSE=1.5</td><td>SSE=1.75，MSE=0.4375</td></tr>
+    </tbody></table></div>
+    <p>这个<strong>编造的小例子</strong>里 M3 更准；真实项目必须从落盘预测表按相同有效行重新计算，不能用这四道题替代结果。若 M3 的 SSE 比 M2 大，远端增量改善率就是负数，即使第二站的 H2 检验显著也不矛盾。</p>
+  </div>
+</template>
+
+<template data-stage="4">
+  <div class="example-panel toy"><div class="example-badge">教学构造 · 零费用演示账本</div><h4>“预测想买”与“真的买到”中间还有三道门</h4>
+    <div class="example-flow"><span>预测 +12 bp</span><b>→</b><span>超过已锁门槛？</span><b>→</b><span>延迟后的卖一价 / 可见股数够吗？</span><b>→</b><span>现金、整手、T+1 允许吗？</span></div>
+    <p>假设原有可卖底仓 100 股、现金 2,000 元，期初中间价 10.00 元，期初权益 3,000 元；为看清守恒，<strong>此表暂设费用为零</strong>。真实 Day 6–8 会按配置计费。</p>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>时点 / 动作</th><th>成交价格和数量</th><th>现金</th><th>今天刚买、还不能卖</th><th>可卖股数</th><th>总股数</th></tr></thead><tbody>
+      <tr><td>开盘前</td><td>—</td><td>2,000 元</td><td>0</td><td>100</td><td>100</td></tr>
+      <tr class="focus-row"><td>今天买入</td><td>100 股 × 卖一 10.01 元</td><td>999 元</td><td>100</td><td>100</td><td>200</td></tr>
+      <tr><td>同一天再想卖 200 股</td><td>拒绝：最多可卖 100 股</td><td>999 元</td><td>100</td><td>100</td><td>200</td></tr>
+      <tr><td>下个交易日开始</td><td>昨天买的转成可卖</td><td>999 元</td><td>0</td><td>200</td><td>200</td></tr>
+    </tbody></table></div>
+    <p>若今天期末中间价仍是 10.00 元，权益＝999＋200×10＝2,999 元，比期初少 1 元：即使价格没动，买入时多付的卖一报价已经产生价差成本。若按同起点被动持有 100 股、现金 2,000 元的账户比较，被动权益仍是 3,000 元，主动净超额为 −1 元。</p>
+  </div>
+</template>
+
+<template data-stage="5">
+  <div class="example-panel toy"><div class="example-badge">教学示意 · 证据登记表长相</div><h4>最后不是再算一遍，而是让每个结论都找到原始成绩单</h4>
+    <div class="table-scroll"><table class="mini-table"><thead><tr><th>报告里要说的事</th><th>去哪个已保存文件核对</th><th>Day 9 检查什么</th></tr></thead><tbody>
+      <tr><td>近远端系数是否不同</td><td>Day 1–3 的 Table 2–5 和稳健性表</td><td>检验类型、样本数和 p 值是否如实引用</td></tr>
+      <tr><td>远端是否帮预测</td><td>Day 4 的样本外误差比较 CSV</td><td>M3 与 M2 是否同样本、改善率正负</td></tr>
+      <tr><td>模拟交易是否赢</td><td>Day 7 回测与 Day 8 压力测试 CSV</td><td>买卖价、费用、对照账户和失败情景</td></tr>
+      <tr><td>旧文件有没有改</td><td>冻结清单与文件哈希</td><td>大小和 SHA-256 指纹是否一致</td></tr>
+    </tbody></table></div>
+    <p>上表是“查证路径”的教学示意，不另造项目数值。实际报告中的每个数字仍由 Day 9 汇总脚本从已落盘文件读取。</p>
+  </div>
+</template>

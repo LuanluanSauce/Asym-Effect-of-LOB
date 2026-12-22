@@ -1,0 +1,169 @@
+<template data-stage="1">
+  <details class="method-note"><summary>展开：重放订单记录时，字典和价位汇总各负责什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>scripts/extract_backtest_lob.py::rebuild_symbol</code> 调用 <code>_apply_order_event</code> 和 <code>_apply_fill</code>。字典以“通道号＋原始订单号”为钥匙，记住每张尚未完成的订单纸条；另一张价位汇总表把同价订单的剩余股数相加。新增增加数量，撤单和成交只扣已有数量，耗尽才移除。先扣到具体订单，价位总数才跟着变，所以“某价位有 800 股”不需要反推出是哪一单成交。</p>
+    <p><b>为什么这样做：</b>重放真实消息，才能在每个成交时点知道“仍在排队”的数量。它不是自己创造撮合规则，也不能从汇总盘口猜出未知的真实队列位置。质量检查会查买卖报价是否交叉、远端 20 档是否完整；“买一卖一没交叉”并不能推出远端完整。</p>
+    <!--SOURCE:scripts/extract_backtest_lob.py|rebuild_symbol-->
+  </div></details>
+  <details class="method-note"><summary>展开：3 秒和 20,000 股为什么要重新回放事件？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>scripts/resample_monthly.py</code> 调用 <code>src/event_sampling.py::replay_bars</code>。3 秒时间条用半开区间“起点包含、终点不包含”，到边界先拍照，再处理边界上的消息；20,000 股量条在整笔成交使累计量达到或超过门槛时收尾，不拆大单。两者都取截止时刻最新盘口，并对区间每笔成交求带符号股数之和。</p>
+    <div class="math-wrap"><math display="block" aria-label="区间交易流量等于区间内每笔成交方向乘以股数的总和"><mrow><msub><mi>x</mi><mi>bar</mi></msub><mo>=</mo><munder><mo>∑</mo><mrow><mi>i</mi><mo>∈</mo><mi>bar</mi></mrow></munder><msub><mi>s</mi><mi>i</mi></msub><msub><mi>q</mi><mi>i</mi></msub><mo>,</mo><mspace width="1em"/><msub><mi>s</mi><mi>i</mi></msub><mo>∈</mo><mo>{</mo><mo>−</mo><mn>1</mn><mo>,</mo><mo>+</mo><mn>1</mn><mo>}</mo></mrow></math></div>
+    <p>例如一段里先主动买 300 股、再主动卖 100 股，则 <i>x</i>=200 股，而不是只看最后一笔记成“卖”。时间条与量条改变的是“何时观察、每条记录代表多长一段”，不是改了盘口更新规则。量条每个上午/下午不足门槛的尾巴不伪装成完整条，会另记审计。</p>
+    <!--SOURCE:src/event_sampling.py|replay_bars-->
+  </div></details>
+</template>
+
+<template data-stage="2">
+  <details class="method-note"><summary>展开：<code>compute_variables</code> 怎样算价格变化和近、远端斜率？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/variables.py::compute_variables</code> 调用 <code>_slope</code>。买一价 <i>b</i>、卖一价 <i>a</i> 的中点叫中间价 <i>m</i>；相邻有效照片的对数差叫收益率 <i>r</i>。对数差在变化很小时近似百分比变化。</p>
+    <div class="math-wrap"><math display="block" aria-label="中间价是买一和卖一价格的平均；收益率是本期与上期中间价对数之差"><mrow><msub><mi>m</mi><mi>t</mi></msub><mo>=</mo><mfrac><mrow><msub><mi>a</mi><mrow><mn>1</mn><mo>,</mo><mi>t</mi></mrow></msub><mo>+</mo><msub><mi>b</mi><mrow><mn>1</mn><mo>,</mo><mi>t</mi></mrow></msub></mrow><mn>2</mn></mfrac><mo>;</mo><mspace width="1em"/><msub><mi>r</mi><mi>t</mi></msub><mo>=</mo><mi>ln</mi><mo>(</mo><msub><mi>m</mi><mi>t</mi></msub><mo>)</mo><mo>−</mo><mi>ln</mi><mo>(</mo><msub><mi>m</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>)</mo></mrow></math></div>
+    <p>斜率用“这段价格差 ÷ 中间这些价位的挂单总股数”。近端取第 1 到 5 档，分母只加第 2–5 档；远端取第 5 到 20 档，分母只加第 6–20 档。买侧原始斜率为负，取绝对值后再取对数；卖侧直接取对数。这样得到四个形状变量。价格越少变化、排队股数越多，斜率绝对值越小。若某档不存在，不拿 0 股补成真实挂单。</p>
+    <div class="math-wrap"><math display="block" aria-label="一段盘口斜率等于终点和起点价格差除以中间各档股数之和"><mrow><msubsup><mi>S</mi><mrow><mi>i</mi><mo>,</mo><mi>j</mi><mo>,</mo><mi>t</mi></mrow><mi>side</mi></msubsup><mo>=</mo><mfrac><mrow><msubsup><mi>p</mi><mrow><mi>j</mi><mo>,</mo><mi>t</mi></mrow><mi>side</mi></msubsup><mo>−</mo><msubsup><mi>p</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow><mi>side</mi></msubsup></mrow><mrow><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mi>i</mi><mo>+</mo><mn>1</mn></mrow><mi>j</mi></munderover><msubsup><mi>q</mi><mrow><mi>k</mi><mo>,</mo><mi>t</mi></mrow><mi>side</mi></msubsup></mrow></mfrac></mrow></math></div>
+    <p><b>为什么要小心时间：</b>收益率和五步历史只在同一股票、同一交易时段内计算；无效行先占着原位置再移位，避免把隔着一个坏时刻的 A、C 错当“紧邻”。中间价用于研究价格变化，不代表交易者能以这个价格买卖。</p>
+    <!--SOURCE:src/variables.py|compute_variables-->
+  </div></details>
+
+  <details class="method-note"><summary>展开：<code>system_blocks</code> 建的 VAR(5) 到底长什么样？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/streaming_estimation.py::system_blocks</code>。下面按<a href="https://chairegestiondesrisques.hec.ca/en/wp-content/uploads/sites/2/2021/12/16-05.pdf#page=10" target="_blank" rel="noopener">论文原文第 10 页的式 (5a)–(5c)</a>逐条排版，保留原来的三个求和项、系数记号及求和上下限；不再改写成我自拟的单条通式。公式较宽时可在浅蓝框内横向滚动。</p>
+    <div class="math-wrap"><math display="block" aria-label="论文式五 a：收益率方程，交易方向从零阶加到五阶"><mrow>
+      <msub><mi>r</mi><mi>t</mi></msub><mo>=</mo><msub><mi>c</mi><mi>r</mi></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msub><mi>α</mi><mrow><mi>r</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>r</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>0</mn></mrow><mn>5</mn></munderover><msub><mi>α</mi><mrow><mi>x</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msup><msub><mi mathvariant="bold">α</mi><mrow><mi>z</mi><mo>,</mo><mi>τ</mi></mrow></msub><mo>′</mo></msup><msub><mi mathvariant="bold">z</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo><msub><mi>ε</mi><mrow><mi>r</mi><mo>,</mo><mi>t</mi></mrow></msub><mo>,</mo><mspace width="1em"/><mtext>(5a)</mtext>
+    </mrow></math></div>
+    <div class="math-wrap"><math display="block" aria-label="论文式五 b：交易方向方程，三个求和均从一阶到五阶"><mrow>
+      <msub><mi>x</mi><mi>t</mi></msub><mo>=</mo><msub><mi>c</mi><mi>x</mi></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msub><mi>β</mi><mrow><mi>r</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>r</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msub><mi>β</mi><mrow><mi>x</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msup><msub><mi>β</mi><mrow><mi>z</mi><mo>,</mo><mi>τ</mi></mrow></msub><mo>′</mo></msup><msub><mi mathvariant="bold">z</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo><msub><mi>ε</mi><mrow><mi>x</mi><mo>,</mo><mi>t</mi></mrow></msub><mo>,</mo><mspace width="1em"/><mtext>(5b)</mtext>
+    </mrow></math></div>
+    <div class="math-wrap"><math display="block" aria-label="论文式五 c：四种斜率的向量方程，交易方向从零阶加到五阶"><mrow>
+      <msub><mi mathvariant="bold">z</mi><mi>t</mi></msub><mo>=</mo><msub><mi mathvariant="bold">c</mi><mi>z</mi></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msub><mi>γ</mi><mrow><mi>r</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>r</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>0</mn></mrow><mn>5</mn></munderover><msub><mi>γ</mi><mrow><mi>x</mi><mo>,</mo><mi>τ</mi></mrow></msub><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>τ</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><msup><msub><mi>γ</mi><mrow><mi>z</mi><mo>,</mo><mi>τ</mi></mrow></msub><mo>′</mo></msup><msub><mi mathvariant="bold">z</mi><mrow><mi>t</mi><mo>−</mo><mi>τ</mi></mrow></msub><mo>+</mo><msub><mi>ε</mi><mrow><mi>z</mi><mo>,</mo><mi>t</mi></mrow></msub><mo>.</mo><mspace width="1em"/><mtext>(5c)</mtext>
+    </mrow></math></div>
+    <p><b>逐式读：</b>(5a) 左边是当前收益率 <i>r</i><sub>t</sub>；(5b) 左边是当前成交方向 <i>x</i><sub>t</sub>；(5c) 左边的粗体 <b>z</b><sub>t</sub> 是卖近、卖远、买近、买远四个斜率组成的向量。撇号 <i>′</i> 表示转置，使斜率系数向量与四个斜率相乘。论文把 <i>x</i><sub>t</sub> 放进 (5a)、(5c)，所以这两式对应交易方向的求和从 <i>τ=0</i> 开始；(5b) 的方向项从 <i>τ=1</i> 开始，绝不能用当前方向解释当前方向。<code>system_blocks</code> 正是为这三类方程排出相应的列；(5c) 在代码中展开为四个单独的斜率回归。</p>
+    <p>同一只股票的整月有效行合在一起估计，不是每天拟合后平均系数。<i>c</i> 是常数，希腊字母系数表示在其他列不变时各项的条件关系，<i>ε</i> 是未解释部分。这些系数是统计关联，不自动等于因果影响或交易利润。</p>
+    <!--SOURCE:src/streaming_estimation.py|system_blocks-->
+  </div></details>
+
+  <details class="method-note"><summary>展开：<code>StreamingOLS.update_ols</code> 用的 OLS 算法，具体在估计什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/streaming_estimation.py::StreamingOLS.update_ols</code> 与 <code>solve</code>。OLS 全称 Ordinary Least Squares（普通最小二乘）。把刚才每个方程左边的“现在值”排成 <i>y</i>，右边的常数、当前方向、过去五步排成矩阵 <i>X</i>。OLS 在所有可能的系数向量 β 中，挑出让残差平方和最小的那一组：</p>
+    <div class="math-wrap"><math display="block" aria-label="普通最小二乘选择使残差平方和最小的系数"><mrow><mover><mi>β</mi><mo>^</mo></mover><mo>=</mo><munder><mi>argmin</mi><mi>β</mi></munder><munderover><mo>∑</mo><mrow><mi>t</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><msup><mrow><mo>(</mo><msub><mi>y</mi><mi>t</mi></msub><mo>−</mo><msub><mi>X</mi><mi>t</mi></msub><mi>β</mi><mo>)</mo></mrow><mn>2</mn></msup></mrow></math></div>
+    <p>它估计的就是上面六个方程里的 <i>α</i>、<i>γ</i>、<i>β</i> 系数；不是估计“股票明天赚多少钱”。平方会让大误差受到更重惩罚。若对目标函数求导并令导数为零，会得到“正规方程”：<i>X</i><sup>⊤</sup><i>Xβ = X</i><sup>⊤</sup><i>y</i>。但直接形成 <i>X</i><sup>⊤</sup><i>X</i> 可能放大列之间的数值相关性，因此程序不直接求它的逆。它把 <i>X</i> 分解成 <i>QR</i>（<i>Q</i> 的列互相垂直，<i>R</i> 是上三角小矩阵），再解 <i>Rβ = Q</i><sup>⊤</sup><i>y</i>。</p>
+    <p><code>update_ols</code> 每次只读一只股票的一天，把这一天的 QR 摘要并进已有摘要；<code>solve</code> 在该股票整月处理完后求系数、检查矩阵是否满秩。这是<strong>同一整月 OLS 问题的分块计算</strong>，不是“每天算一套 β 再求平均”。OLS 解决“最贴近数据的系数是多少”；但它本身没有告诉我们系数有多不确定，所以下一步还要标准误。</p>
+    <!--SOURCE:src/streaming_estimation.py|StreamingOLS.update_ols-->
+    <!--SOURCE:src/streaming_estimation.py|StreamingOLS.solve-->
+  </div></details>
+
+  <details class="method-note"><summary>展开：<code>update_hac</code> 为什么要再算标准误？HAC 修正了什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/streaming_estimation.py::StreamingOLS.update_hac</code> 和 <code>results</code>。系数是“点估计”，标准误是它的不确定性尺子。高频数据里相邻几条记录的未解释部分可能一起动，且不同时间的波动大小不同。如果当作完全独立，置信判断可能过于乐观。HAC 全称 Heteroskedasticity and Autocorrelation Consistent，即容许“误差方差不恒定”和“相邻误差相关”的协方差估计。</p>
+    <p>程序第二遍读同样的有效变量行，算残差 <i>e</i>，形成每行得分 <i>Xe</i>；将同一连续时段里间距不超过 5 的得分相关性加权合并。Newey–West 型 Bartlett 权重按距离线性下降：距离 0 为 1，距离 1 为 5/6，距离 5 为 1/6。跨午休、跨日或跨无效缺口不计算相关性。</p>
+    <div class="math-wrap"><math display="block" aria-label="Bartlett 权重随着观察间隔从零到五线性下降"><mrow><msub><mi>w</mi><mi>h</mi></msub><mo>=</mo><mn>1</mn><mo>−</mo><mfrac><mrow><mo>|</mo><mi>h</mi><mo>|</mo></mrow><mn>6</mn></mfrac><mo>,</mo><mspace width="1em"/><mo>|</mo><mi>h</mi><mo>|</mo><mo>≤</mo><mn>5</mn><mo>;</mo><mspace width="1em"/><mi>SE</mi><mo>(</mo><msub><mi>β</mi><mi>j</mi></msub><mo>)</mo><mo>=</mo><msqrt><msub><mi>V</mi><mrow><mi>j</mi><mo>,</mo><mi>j</mi></mrow></msub></msqrt></mrow></math></div>
+    <p>更完整地说，令每行得分 <i>u</i><sub>t</sub>＝<i>X</i><sub>t</sub><i>e</i><sub>t</sub>，把同一行及前后最多五行的得分乘积按上面的权重相加，得到“中间夹层” <i>M</i>；再用两侧的 <i>B</i>＝(<i>X</i><sup>⊤</sup><i>X</i>)<sup>−1</sup> 包起来，得到协方差矩阵 <i>V</i>≈<i>BMB</i>。这叫三明治估计：两片面包是回归设计，中间一层是误差的波动与相关性。程序用 QR 摘要实现面包、滚动求和实现夹层，还做有限样本修正。</p>
+    <p>标准误是 <i>V</i> 对角线的平方根。它输出的 <code>t_values</code> 是“系数÷标准误”，但单系数双侧 p 值按<strong>正态近似</strong>算；不能因为列名叫 t 就把 H1–H3 说成经典 Student t 检验。HAC 修的是不确定性，不会把有偏的系数自动变成正确因果效应。</p>
+    <!--SOURCE:src/streaming_estimation.py|StreamingOLS.update_hac-->
+  </div></details>
+
+  <details class="method-note"><summary>展开：把收益率方程从 VAR(5) → OLS → 残差 → HAC 标准误完整摊开（标矩阵维度）</summary><div class="method-body">
+    <p><b>先约定：</b>这里只拆论文原式 (5a) 的<strong>收益率方程</strong>，不替换上方论文原式。六个状态量是收益率 <i>r</i>、交易方向变量 <i>x</i>、四个盘口斜率；当前配置中 <i>x</i> 是带方向的成交股数，逐笔符号配置则为 ±1。把 (5a) 中的系数按代码的列顺序排成一个向量，暂记为 <i>β</i>。它不是论文某一个叫 β 的单独系数，而是此处为了讲矩阵而起的<strong>整列系数的统称</strong>。</p>
+    <h4>1. 一行到底有多少个待估系数？</h4>
+    <p>对某个有效时刻 <i>t</i>：1 个常数、当前方向 <i>x</i><sub>t</sub> 1 个、六种变量各自过去 5 次共 30 个。因此收益率方程有 <b>32 列线索，对应 32 个系数</b>。与论文原式一致，<i>x</i><sub>t</sub> 是 (5a) 中方向求和从 0 开始的那一项；不是偷偷额外加了一个第 33 项。<code>system_blocks</code> 把这一行的列排好，顺序可读作：</p>
+    <div class="math-wrap"><math display="block" aria-label="一行收益率回归设计有三十二个元素"><mrow><msub><mi>X</mi><mi>t</mi></msub><mo>=</mo><mo>[</mo><mn>1</mn><mo>,</mo><msub><mi>r</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>,</mo><mo>…</mo><mo>,</mo><msub><mi>r</mi><mrow><mi>t</mi><mo>−</mo><mn>5</mn></mrow></msub><mo>,</mo><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>,</mo><mo>…</mo><mo>,</mo><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mn>5</mn></mrow></msub><mo>,</mo><mtext>四种斜率各过去五次</mtext><mo>]</mo><mspace width="1em"/><mtext>1 × 32</mtext></mrow></math></div>
+    <p>于是 <i>r</i><sub>t</sub> 是 1 个数，<i>X</i><sub>t</sub> 是 <b>1×32</b>，<i>β</i> 是 <b>32×1</b>，乘积 <i>X</i><sub>t</sub><i>β</i> 是该行的 1 个拟合值，未解释的部分记作残差 <i>e</i><sub>t</sub>。这里是“解释已观察到的收益率”，不要把它误叫作不偷看当前方向的下一笔实时预测。</p>
+    <h4>2. 把同一只股票的有效行堆起来</h4>
+    <p>设有效目标时刻依次为 <i>t</i><sub>1</sub>、…、<i>t</i><sub>N</sub>。它们<strong>不一定是连续的第 6 行到第 N 行</strong>：首行、午休重置后的前几行、缺档及受其影响的滞后行会被排除。每股每月共用一组系数，不是每天拟合一组再平均。<i>N</i>=500,000 只是尺寸示意，并非本项目某股的实测行数。</p>
+    <div class="math-wrap"><math display="block" aria-label="整月回归矩阵等式：y 等于 X 乘 β 加 e"><mrow><mi>y</mi><mo>=</mo><mi>X</mi><mo>⁢</mo><mi>β</mi><mo>+</mo><mi>e</mi></mrow></math></div>
+    <p><b>维度单独读：</b><i>y</i> 是 N×1；<i>X</i> 是 N×32；<i>β</i> 是 32×1；<i>e</i> 是 N×1。矩阵乘法先算 (N×32)·(32×1)＝N×1，才能和两边的 N×1 向量相加。</p>
+    <table class="lecture-table"><thead><tr><th>对象</th><th>尺寸</th><th>里面装什么</th></tr></thead><tbody>
+      <tr><td><i>y</i></td><td>N×1</td><td>每个有效时刻的真实收益率：<i>r</i><sub>t₁</sub>，…，<i>r</i><sub>tN</sub>。</td></tr>
+      <tr><td><i>X</i></td><td>N×32</td><td>把 N 个 <i>X</i><sub>t</sub> 逐行叠起来；每行先是常数 1，再是当前方向与过去五步的线索。</td></tr>
+      <tr><td><i>β</i></td><td>32×1</td><td>同一只股票、该月所有有效行共用的 32 个系数。</td></tr>
+      <tr><td><i>e</i></td><td>N×1</td><td>每个有效时刻各有一个残差；不是只有一个“整月残差”。</td></tr>
+    </tbody></table>
+    <h4>3. 第一遍：<code>update_ols</code> 与 <code>solve</code> 求系数</h4>
+    <p>OLS（普通最小二乘）选出让 N 个残差平方和最小的 32 个系数。若 <i>X</i> 满列秩，教科书可写成下式；尺寸依次为 32×32、32×N、N×1，结果是 <b>32×1</b>：</p>
+    <div class="math-wrap"><math display="block" aria-label="最小二乘的教科书正规方程解，项目不显式求这个逆"><mrow><mover><mi>β</mi><mo>^</mo></mover><mo>=</mo><msup><mrow><mo>(</mo><msup><mi>X</mi><mi>⊤</mi></msup><mi>X</mi><mo>)</mo></mrow><mrow><mo>−</mo><mn>1</mn></mrow></msup><msup><mi>X</mi><mi>⊤</mi></msup><mi>y</mi><mspace width="1em"/><mtext>32 × 1</mtext></mrow></math></div>
+    <p><b>实际代码不形成 <i>X</i><sup>⊤</sup><i>X</i>，也不显式求逆。</b><code>StreamingOLS.update_ols</code> 每次只拿一个股票日，把 <i>X</i> 与 <i>y</i> 拼在一起做 QR 分解，留下一个小型上三角摘要；<code>solve</code> 再合并各日摘要，求出与<strong>同一个最小二乘问题</strong>对应的系数，数值上只保证在浮点误差范围内一致。它还缩放列、检查矩阵满秩；不能把实现说成“分块累计 <i>X</i><sup>⊤</sup><i>X</i> 并求逆”。</p>
+    <p>系数求出后，第二遍读回一天的变量块，逐行算 <i>e</i><sub>t</sub> = <i>y</i><sub>t</sub> − <i>X</i><sub>t</sub>β̂。左边是 <b>1 个数</b>，整月合起来仍是 <b>N×1</b> 的残差列。这里的残差使用已经估好的系数；它不是论文模型里事先未知的随机扰动 <i>ε</i><sub>t</sub> 本身。</p>
+    <h4>4. 第二遍：<code>update_hac</code> 把 N 个残差压成 32 个标准误</h4>
+    <p>普通同方差且误差独立的课堂公式是 <i>σ̂</i><sup>2</sup> = ∑<i>e</i><sub>t</sub><sup>2</sup>/(N−32)，再令 <i>V</i><sub>OLS</sub> = <i>σ̂</i><sup>2</sup>(<i>X</i><sup>⊤</sup><i>X</i>)<sup>−1</sup>；<i>σ̂</i><sup>2</sup> 是 1 个数，<i>V</i><sub>OLS</sub> 是 <b>32×32</b>。本项目高频误差可能既不等方差又相邻相关，实际采用 HAC（异方差与自相关稳健）协方差。</p>
+    <p>对每个有效时刻，把列向量 <i>X</i><sub>t</sub><sup>⊤</sup>（32×1）乘残差 <i>e</i><sub>t</sub>（1 个数），得分 <i>u</i><sub>t</sub> 是 <b>32×1</b>。把同一行和相隔 1–5 行的得分外积加起来；一次外积 <i>u</i><sub>t</sub><i>u</i><sub>t−h</sub><sup>⊤</sup> 就是 <b>32×32</b>：</p>
+    <div class="math-wrap"><math display="block" aria-label="带宽五的 Bartlett 加权 HAC 夹层矩阵"><mrow>
+      <mi>M</mi><mo>=</mo><munder><mo>∑</mo><mi>t</mi></munder><msub><mi>u</mi><mi>t</mi></msub><msubsup><mi>u</mi><mi>t</mi><mi>⊤</mi></msubsup><mo>+</mo>
+      <munderover><mo>∑</mo><mrow><mi>h</mi><mo>=</mo><mn>1</mn></mrow><mn>5</mn></munderover><mo>(</mo><mn>1</mn><mo>−</mo><mfrac><mi>h</mi><mn>6</mn></mfrac><mo>)</mo><munder><mo>∑</mo><mi>t</mi></munder><mo>(</mo><msub><mi>u</mi><mi>t</mi></msub><msubsup><mi>u</mi><mrow><mi>t</mi><mo>−</mo><mi>h</mi></mrow><mi>⊤</mi></msubsup><mo>+</mo><msub><mi>u</mi><mrow><mi>t</mi><mo>−</mo><mi>h</mi></mrow></msub><msubsup><mi>u</mi><mi>t</mi><mi>⊤</mi></msubsup><mo>)</mo><mspace width="1em"/><mtext>32 × 32</mtext>
+    </mrow></math></div>
+    <p>这里两个 ∑<sub>t</sub> 只在同一连续有效片段内求和；午休、隔夜、无效行造成的缺口不能配对。<i>h</i> 越远，Bartlett 权重越小。代码用缩放后的 <i>X</i> 和零填充滚动和计算同一个加权夹层，避免显式逐对相乘；下式用未缩放的 <i>X</i> 展示<strong>等价的课堂记法</strong>，实际结果还乘有限样本修正 <i>N</i>/(<i>N</i>−32)：</p>
+    <div class="math-wrap"><math display="block" aria-label="三明治协方差矩阵及每个系数的标准误"><mrow><mi>B</mi><mo>=</mo><msup><mrow><mo>(</mo><msup><mi>X</mi><mi>⊤</mi></msup><mi>X</mi><mo>)</mo></mrow><mrow><mo>−</mo><mn>1</mn></mrow></msup><mo>;</mo><mspace width="1em"/><mi>V</mi><mo>=</mo><mfrac><mi>N</mi><mrow><mi>N</mi><mo>−</mo><mn>32</mn></mrow></mfrac><mi>B</mi><mi>M</mi><mi>B</mi><mspace width="1em"/><mtext>32 × 32</mtext></mrow></math></div>
+    <div class="math-wrap"><math display="block" aria-label="标准误是 HAC 协方差矩阵对应对角元素的平方根，共三十二个"><mrow><mi>SE</mi><mo>(</mo><msub><mover><mi>β</mi><mo>^</mo></mover><mi>j</mi></msub><mo>)</mo><mo>=</mo><msqrt><msub><mi>V</mi><mrow><mi>j</mi><mo>,</mo><mi>j</mi></mrow></msub></msqrt><mo>,</mo><mspace width="1em"/><mi>j</mi><mo>=</mo><mn>1</mn><mo>,</mo><mo>…</mo><mo>,</mo><mn>32</mn><mspace width="1em"/><mtext>32 个数</mtext></mrow></math></div>
+    <p><b>所以时间去哪了？</b>每个有效时刻有 1 个残差和 1 个 32×1 得分；求和把 N 个时刻的资料汇入 32×32 的 <i>M</i>，再得到 32×32 的 <i>V</i>，最后沿对角线取出 <b>32 个标准误</b>——每个待估系数一个。其余四个斜率方程各有 32 列；方向方程没有当前 <i>x</i><sub>t</sub>，所以是 <b>31 列</b>。相关源码可在紧邻的 OLS 与 HAC 展开块查看。</p>
+  </div></details>
+
+  <details class="method-note"><summary>展开：<code>test_hypotheses</code> 的 H1–H3 是什么检验？Table 2–5 各代表什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/hypothesis_tests.py::effect_table</code> 与 <code>test_hypotheses</code>。这里只看收益率方程中近端和远端的斜率系数，卖侧、买侧分开做。令 β<sub>近,ℓ</sub>、β<sub>远,ℓ</sub> 表示上一到前五次观测的对应系数。</p>
+    <table class="lecture-table"><thead><tr><th>表</th><th>代码计算或检验什么</th><th>应怎样读</th></tr></thead><tbody>
+      <tr><td>Table 2</td><td>即时＝β<sub>1</sub>；累计＝β<sub>1</sub>＋…＋β<sub>5</sub></td><td>描述系数大小和符号；累计是原始系数和，不是完整 VAR 脉冲响应，也不是收益。</td></tr>
+      <tr><td>Table 3 / H1</td><td>原假设：β<sub>近,1</sub>＝β<sub>远,1</sub></td><td>问近、远端“第一下”是否相同；1 条限制。</td></tr>
+      <tr><td>Table 4 / H2</td><td>原假设：β<sub>近,ℓ</sub>＝β<sub>远,ℓ</sub>，ℓ＝1,…,5 同时成立</td><td>问整个五步节奏是否相同；5 条联合限制，不是只比两个累计和。</td></tr>
+      <tr><td>Table 5 / H3</td><td>每段各自检验：β<sub>1</sub>＝β<sub>1</sub>＋…＋β<sub>5</sub>，等价于后四步系数和为 0</td><td>拒绝只说明后续合计不为零；要称“反转”，还需看是否与第一下反号。</td></tr>
+    </tbody></table>
+    <p>H1–H3 的主方法是<strong>Wald 线性限制检验</strong>，不是“P-test”。把原假设写成 <i>Rβ=0</i>，用 HAC 协方差 <i>V</i> 计算下面的距离：差得越多、相对标准误越大，统计量越大。</p>
+    <div class="math-wrap"><math display="block" aria-label="Wald 统计量是限制估计值乘以其协方差逆矩阵形成的二次型"><mrow><mi>W</mi><mo>=</mo><msup><mrow><mo>(</mo><mi>R</mi><mover><mi>β</mi><mo>^</mo></mover><mo>)</mo></mrow><mi>⊤</mi></msup><msup><mrow><mo>(</mo><mi>R</mi><mi>V</mi><msup><mi>R</mi><mi>⊤</mi></msup><mo>)</mo></mrow><mrow><mo>−</mo><mn>1</mn></mrow></msup><mo>(</mo><mi>R</mi><mover><mi>β</mi><mo>^</mo></mover><mo>)</mo></mrow></math></div>
+    <p>程序的主 <i>p</i> 值取卡方分布的右尾概率，自由度是独立限制条数：H1、H3 为 1；H2 为 5。另输出 <i>F=W/q</i> 的 F 形式与对应 p 值作参考；项目汇总拒绝率看的是卡方 <code>p_value</code>。举一个纯教学例子：若首阶系数是 +0.5，后四阶之和是 −0.3，则累计为 +0.2，有“先涨、后抵消”的方向；若后四阶之和是 +0.3，H3 也可能拒绝，却是继续加强而不是反转。p＜0.05 只表示“在原假设成立时，这样大的差异较少见”，不等于原假设必假，更不意味着交易赚钱。十只股票反复检验时，还要看 Bonferroni 校正，防止偶然小 p 值被过度解读。</p>
+    <!--SOURCE:src/hypothesis_tests.py|effect_table-->
+    <!--SOURCE:src/hypothesis_tests.py|test_hypotheses-->
+  </div></details>
+  <details class="method-note"><summary>展开：Day 2 的稳定性、ACF 和 ADF 在排查什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>scripts/run_day2_diagnostics.py</code> 调用 <code>src/diagnostics.py::structural_var_stability</code>、<code>ACFAccumulator</code>、<code>ADFAccumulator</code>。稳定性检查把五阶系数排成“伴随矩阵”，看最大特征根模是否小于 1；越接近 1，冲击衰减越慢，即使数学上仍小于 1 也可能很黏。ACF（Autocorrelation Function，自相关函数）测同一变量隔几步后是否还很像自己；它高，说明有效独立信息可能比行数少。</p>
+    <p>ADF（Augmented Dickey–Fuller，扩展迪基–福勒）是检验单位根的常用办法，原假设偏向“存在单位根”；此处代码把它作为参考诊断，不用它替代全部平稳性论证。稳定性、ACF、ADF 互相补充，但都不能把样本内显著自动转化为未来预测能力。Day 3 另改采样和模型设定作预先限定的稳健性检查；图中的四分位区间与重抽样置信区间也不是同一种“不确定性”。</p>
+    <!--SOURCE:src/diagnostics.py|structural_var_stability-->
+  </div></details>
+  <p class="method-boundary">统计显著 ≠ 价格变化可预测 ≠ 能按中间价交易。</p>
+</template>
+
+<template data-stage="3">
+  <details class="method-note"><summary>展开：<code>fit_rolling_models</code> 怎样避免偷看未来？M1、M2、M3 在比什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/forecasting.py::historical_design</code>、<code>make_targets</code>、<code>rolling_dates</code>、<code>fit_rolling_models</code>。预测目标日之前的 10 个交易日用来训练；今天的预测输入只放当时已知的变量，不把之后的真实涨跌放进去。三个模型在同一批有效样本上比较：M1 用过去收益与方向，M2 再加近端形状，M3 再加远端形状。还有将近远系数设为相等的受限模型作对照。</p>
+    <p>这仍是线性最小二乘预测，只是每天滚动地用前面十天重估，和第二站的“整月解释性 VAR 系数”用途不同。未来 3 秒或 15 秒内如果没有合格的后续照片，或者越过坏行/交易时段，标签记为缺失，不会把“看不到”当成零收益。后八日 Holdout 在这个<strong>已观察月份</strong>内部，不是全新月份盲测。</p>
+    <!--SOURCE:src/forecasting.py|fit_rolling_models-->
+  </div></details>
+  <details class="method-note"><summary>展开：<code>forecast_metrics</code> 算哪些预测指标？为什么 H2 显著仍可能没预测增益？</summary><div class="method-body">
+    <p><b>MSE</b>（Mean Squared Error，平均平方误差）把每道题“真实变化−预测变化”平方后取平均；错得越大惩罚越重。<b>RMSE</b> 是开平方回原单位；<b>MAE</b> 是绝对误差的平均，更不容易被极端错题主导。远端的增量改善率用 M3 与 M2 同样本的误差平方和比较：</p>
+    <div class="math-wrap"><math display="block" aria-label="平均平方误差与远端增量改善率"><mrow><mi>MSE</mi><mo>=</mo><mfrac><mn>1</mn><mi>n</mi></mfrac><munder><mo>∑</mo><mi>t</mi></munder><msup><mrow><mo>(</mo><msub><mi>r</mi><mi>t</mi></msub><mo>−</mo><msub><mover><mi>r</mi><mo>^</mo></mover><mi>t</mi></msub><mo>)</mo></mrow><mn>2</mn></msup><mo>;</mo><mspace width="1em"/><mi>改善率</mi><mo>=</mo><mo>(</mo><mn>1</mn><mo>−</mo><mfrac><mi>SSE(M3)</mi><mi>SSE(M2)</mi></mfrac><mo>)</mo><mo>×</mo><mn>100</mn><mo>%</mo></mrow></math></div>
+    <p>改善率为正＝加远端后误差变小；为负＝变差。样本外 R² 比较的是预测误差与简单基准的误差，例如相对“总预测零”：<i>R²</i><sub>OOS</sub>＝1−<i>SSE</i><sub>模型</sub>/<i>SSE</i><sub>预测零</sub>。若它为负，说明还不如一直猜零。Pearson IC（预测与实际的线性相关）衡量数值同涨同跌；Spearman IC 先转成排名再算相关，问排序是否一致。两种 IC 的范围为 −1 到 +1，接近 0 表示这类关联弱。</p>
+    <p>代码仅在<strong>真实收益非零</strong>的题上算方向正确率，分母不是所有行；又把预测从小到大分五组，比较最高组与最低组实际平均收益。若预测值重复过多，分不出五组便不硬造最高减最低结果。IC 高不保证 MSE 低；方向猜对也不保证扣除价差和费用后有钱赚。</p>
+    <p><b>关键区分：</b>H2 的 Wald 检验问“在样本内近远端的五阶系数是否一样”；这里的增量误差问“加远端能否把未参与训练的题目猜得更准”。两者是不同的问题，不矛盾。</p>
+    <!--SOURCE:src/forecasting.py|forecast_metrics-->
+    <!--SOURCE:src/forecasting.py|incremental_values-->
+  </div></details>
+</template>
+
+<template data-stage="4">
+  <details class="method-note"><summary>展开：<code>raw_signal</code> 怎样把预测变成买、卖或不动？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/strategy/signals.py::raw_signal</code>、<code>decide_intent</code>，由 <code>scripts/run_day5_signals.py</code> 调用。门槛 <i>T</i> 取“训练期目标收益波动标准差乘 κ”和“预先定的绝对下限”两者较大值；预测大于 <i>T</i> 才考虑买，小于 −<i>T</i> 才考虑卖，其余不动。再检查冷却时间、当天操作上限和持仓。κ、下限与冷却规则在验证期锁定，不能看 Holdout 成绩再调。</p>
+    <div class="math-wrap"><math display="block" aria-label="信号门槛是波动倍数门槛与绝对下限的最大值"><mrow><mi>T</mi><mo>=</mo><mi>max</mi><mo>(</mo><mi>κ</mi><msub><mi>σ</mi><mi>train</mi></msub><mo>,</mo><msub><mi>T</mi><mi>min</mi></msub><mo>)</mo><mo>;</mo><mspace width="1em"/><mi>买</mi><mo>⇐</mo><mover><mi>r</mi><mo>^</mo></mover><mo>&gt;</mo><mi>T</mi><mo>,</mo><mspace width="0.5em"/><mi>卖</mi><mo>⇐</mo><mover><mi>r</mi><mo>^</mo></mover><mo>&lt;</mo><mo>−</mo><mi>T</mi></mrow></math></div>
+    <p>门槛不是显著性检验的 p 值；这里是事先选定的行动规则。“意图”只是想交易，后续还可能被价格、股数或账户约束挡住。</p>
+    <!--SOURCE:src/strategy/signals.py|raw_signal-->
+  </div></details>
+  <details class="method-note"><summary>展开：<code>run_execution_day</code> 怎样查价格、记费用和 T+1？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/strategy/quotes.py::lookup_delayed_quote</code>、<code>src/strategy/execution.py::fill_intent, run_execution_day</code>、<code>src/strategy/accounting.py::AShareAccount.fill</code>。买入通常付卖一价，卖出通常收买一价；多等一段延迟后，报价可能已变。模拟成交股数不能超过所见第一档的可参与数量，还要按一手股数取整、检查现金。当天买入的股数先记入“今天买入”，第二个交易日才转成“可卖”，这就是 A 股 T+1 约束。</p>
+    <p>每次成交记佣金、过户费，卖出再记印花税；额外滑点会把买价调高或卖价调低。期末权益＝现金＋持股数×期末中间价。中间价在这里<strong>只用于估值</strong>，不能被误写成能同时按中间价买入和卖出。</p>
+    <div class="math-wrap"><math display="block" aria-label="账户净权益与现金持仓守恒"><mrow><mi>权益</mi><mo>=</mo><mi>现金</mi><mo>+</mo><mi>持股数</mi><mo>×</mo><mi>期末中间价</mi><mo>;</mo><mspace width="1em"/><mi>净盈亏</mi><mo>=</mo><mi>毛盈亏</mi><mo>−</mo><mi>费用</mi></mrow></math></div>
+    <!--SOURCE:src/strategy/execution.py|fill_intent-->
+  </div></details>
+  <details class="method-note"><summary>展开：Day 7–8 的“主动净超额”与压力测试究竟衡量什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>src/strategy/backtest.py::run_stock_day, _portfolio</code> 与 <code>src/strategy/stress_audit.py::run_stress_day</code>。正式后段用锁定规则在八日 Holdout 跑一次；对照组拥有相同的起始现金与底仓，只是不主动交易。因此“主动净超额”问的是：折腾买卖之后，是否比原地持有更好，而不是账户绝对值是否上涨。</p>
+    <div class="math-wrap"><math display="block" aria-label="主动净超额与基点表示"><mrow><mi>主动净超额</mi><mo>=</mo><mi>策略期末权益</mi><mo>−</mo><mi>被动期末权益</mi><mo>;</mo><mspace width="1em"/><mi>超额基点</mi><mo>=</mo><mfrac><mi>主动净超额</mi><mi>初始权益</mi></mfrac><mo>×</mo><mn>10000</mn></mrow></math></div>
+    <p>一基点（bp，basis point）等于 0.01%。代码还记录成交率＝实际成交数÷意图数、每日胜率、累计路径最大回撤（从过去最高点跌到当前的最大幅度），并检查账本恒等式。Day 8 再分别加费用、延迟、滑点、第一档成交比例限制，定位哪些股票或时段拖累结果。它不能完整模拟真实排队位置或自身订单对市场的冲击。</p>
+    <!--SOURCE:src/strategy/backtest.py|_portfolio-->
+    <!--SOURCE:src/strategy/stress_audit.py|run_stress_day-->
+  </div></details>
+</template>
+
+<template data-stage="5">
+  <details class="method-note"><summary>展开：Day 9 的验收是统计检验吗？它到底核查什么？</summary><div class="method-body">
+    <p><b>对应代码：</b><code>scripts/run_day9_synthesis.py::verify_stage_chain, collect_evidence, verify_integrity</code>。这一步<strong>不再拟合模型，也不再做新的假设检验或回测</strong>。它读取 Day 1–8 已落盘的 CSV/JSON 成绩单，核查每天验收是否通过、报告里的数字是否能找到源文件，并用 SHA-256（文件版本指纹）对照冻结清单。不同于 Wald 检验，文件哈希核查回答“文件有没有变”，不回答“金融结论是否成立”。</p>
+    <p>最终汇报必须把四层证据分开：样本内系数差异、样本外预测误差、模拟成交条件、成本后相对被动持有的净超额。Day 9 的作用是把它们准确对账并诚实记录边界，不把 8 日同月 Holdout 写成新月份盲测，也不因为结果为负就省略。</p>
+    <!--SOURCE:scripts/run_day9_synthesis.py|collect_evidence-->
+  </div></details>
+</template>

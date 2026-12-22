@@ -1,0 +1,59 @@
+<section id="journey" class="chapter" aria-labelledby="journey-title">
+  <div class="kicker">04 / 按真实顺序走一遍</div>
+  <h2 id="journey-title">五站路线：每个脚本接过什么、交出什么？</h2>
+  <p class="intro">把整个项目想成做一道有证据的菜：先把食材洗好，再照论文的食谱研究规律；接着拿没参与练习的题目检验预测，最后按真实买卖条件试做，并核对每张成绩单。下面按脚本顺序讲。<code>scripts/</code> 是“启动按钮”，<code>src/</code> 是按钮调用的“工具箱”；有些工具就写在脚本内部，我会直接说明。</p>
+  <div class="journey-flow" aria-label="五站路线"><span>① 准备可靠的盘口照片</span><b>→</b><span>② 检查论文的问题</span><b>→</b><span>③ 拿后面的日子验预测</span><b>→</b><span>④ 模拟买卖并算成本</span><b>→</b><span>⑤ 核对证据、交报告</span></div>
+
+  <details class="journey-stage" open><summary>第一站：准备数据——把零散记录变成可信的买卖排队照片</summary><div class="journey-body">
+    <p>原始文件分开记“有人挂单、撤单”和“真的成交”。我们得按发生顺序重新播放，才知道每一刻还有谁在排队。下面的“盘口照片”就是某一刻买卖两边各档价格与剩余股数的表格，不是实际拍的图片。</p>
+    <article class="journey-script"><h4>第 1 个脚本：<code>scripts/extract_backtest_lob.py</code></h4><p><span class="journey-key">主要做什么</span>把同一只股票、同一天的挂单文件与成交文件配成一对，再按时间顺序重放，写出买卖各 20 档的照片。</p><p><span class="journey-key">调用谁</span>核心函数就在这个脚本里：<code>discover_pairs</code>（“找成对文件”）找齐原始文件；<code>load_merged_events</code>（“合并并排队”）把两张记录表排成一条事件队伍；<code>rebuild_symbol</code>（“逐件回放盘口”）按新增、撤销、成交更新剩余订单，再提取各价位股数。这里没有凭空调用一个同名的 <code>src</code> 函数。</p><div class="journey-output"><b>留下：</b>逐股票、逐日的 20 档盘口照片和重建审计记录。</div></article>
+    <article class="journey-script"><h4>第 2 个脚本：<code>scripts/validate_lob_parquet.py</code></h4><p><span class="journey-key">主要做什么</span>给照片做体检：买方最高价不能越过卖方最低价，价格与股数也要合理。</p><p><span class="journey-key">调用谁</span><code>validate_row_group</code>（“检查一小批照片”）也写在这个脚本里；它逐批读取重建结果，不要求把整个月一次搬进内存。<code>Parquet</code> 是存表格的一种文件格式，像按页整理的大册子。</p><div class="journey-output"><b>留下：</b>每批照片的质量检查结果；有异常就先停下来查原因。</div></article>
+    <article class="journey-script"><h4>第 3 个脚本：<code>scripts/resample_monthly.py</code>（需要换观察间隔时）</h4><p><span class="journey-key">主要做什么</span>在同一条完整事件队伍上，改成“每 3 秒拍一次”或“每累计成交 20,000 股拍一次”；不是把已有逐笔照片简单隔几行抽一张。</p><p><span class="journey-key">调用谁</span>脚本先用 <code>discover_pairs</code> 找文件，再调用 <code>src/event_sampling.py</code> 的 <code>replay_bars</code>（“重放事件并按新时钟拍照”），同时合计这段间隔里的买卖方向成交量。随后调用 <code>src/streaming_pipeline.py</code> 的 <code>run_chunked_pipeline</code>（“逐日计算并汇总”）处理新照片。</p><div class="journey-output"><b>留下：</b>3 秒版和 20,000 股版的新表、变量和审计；逐笔原版仍保留。</div></article>
+    <!--STAGE_1_VISUALS-->
+    <!--STAGE_1_NOTES-->
+  </div></details>
+
+  <details class="journey-stage" open><summary>第二站：做论文复现——把盘口照片变成能回答问题的数字和图</summary><div class="journey-body">
+    <p>论文问的是：离买卖最前面近的队伍，和更远的队伍，对价格变化的关系一样吗？这里的“复现”是照着论文的问题和方法，用中国股票数据重新计算，并不等于结果必须与德国市场一样。</p>
+    <article class="journey-script"><h4>第 1 个脚本：<code>scripts/run_pipeline.py</code>——一张盘口照片如何走到论文表格？</h4>
+      <p><span class="journey-key">先认输入</span>第一站留下的文件是一张很宽的表：每行是一笔成交后的盘口照片，含买一到买二十、卖一到卖二十的价格和股数。<code>run_pipeline.py::load_config</code> 先读取 <code>config.yaml</code>（文件名虽叫 YAML，当前内容是 JSON 格式），确认读哪一种采样、用哪两个档位区间、设几阶滞后以及写到哪里；<code>main</code> 再把配置交给 <code>src/streaming_pipeline.py::run_chunked_pipeline</code>。当前默认配置指向 20,000 股量条；换配置才是逐笔或 3 秒版。</p>
+      <ol>
+        <li><b>拆小块读：</b><code>src/chunking.py::iter_symbol_days</code> 从整月 Parquet 表里依次交出一只股票的一天，例如“600000／8 月 17 日”的全部快照。它会把同一天跨文件分组的碎片拼齐，但不会把不同股票、不同日期混在一起。<b>输入：</b>整月宽表；<b>交出：</b>一个完整股票日的宽表。</li>
+        <li><b>把盘口翻译成变量：</b><code>src/variables.py::compute_variables</code> 先查盘口是否合法，再用买一与卖一的平均值得到中间价；当前中间价与上一张照片的对数之差就是收益率。它还分别看买、卖两边的 1–5 档与 5–20 档：价格跨了多远、其间排队股数有多少，由此得到四个“斜率”，并记录成交方向。远端缺档的行会标记无效，不能伪装成完整 20 档。<b>输入：</b>一天的盘口照片；<b>交出：</b>每张照片对应的一行变量和质量标记。</li>
+        <li><b>先存窄表、腾出内存：</b><code>src/chunking.py::save_feature_chunk</code> 把这一天的变量写成单独的 Parquet 文件；之后只重读这张较窄的表，不再把整月、每行 80 个盘口价量列同时放进内存。它也留下“哪只股票哪一天存在哪里”的 <code>manifest.csv</code>，以及每日有效盘口、零收益等质量统计。</li>
+        <li><b>把变量排成模型题目：</b><code>src/streaming_estimation.py::system_blocks</code> 给当前时刻 <i>t</i> 配上过去 1–5 次的收益率、交易方向和四个斜率。比如要解释第 <i>t</i> 张照片的收益，就把第 <i>t−1</i> 至 <i>t−5</i> 张的有效指标放在同一行作为线索；收益率与斜率方程另加入第 <i>t</i> 张的当前交易方向，方向方程不拿自己的当前值解释自己。早上、下午、跨日及坏行不硬接成连续历史。<b>交出：</b>线索矩阵 <i>X</i> 和待解释的答案 <i>Y</i>。</li>
+        <li><b>第一遍估系数、第二遍算不确定性：</b><code>src/streaming_estimation.py::StreamingOLS.update_ols</code> 逐日累计小型 QR 摘要；同一只股票各天合起来，<code>solve</code> 用普通最小二乘法（OLS）求“某个斜率过去一阶增加时，当前收益平均怎样变化”等系数。<code>run_chunked_pipeline</code> 随后逐日重读窄表，用 <code>update_hac</code> 算预测与实际的差，并用 Newey–West／HAC 方法修正相邻记录相关、误差大小不均造成的标准误。<b>交出：</b>每股各方程的系数、标准误、协方差和诊断表；HAC 不会重新改写 OLS 系数。</li>
+        <li><b>把系数变成论文问题：</b><code>src/hypothesis_tests.py::effect_table</code> 取斜率的第 1 阶系数作“第一下影响”，把 1–5 阶系数相加作“整段合计影响”，对应 Table 2。<code>test_hypotheses</code> 用 Wald 检验问：H1 近远端第一下是否相同（Table 3）；H2 近远端五步系数是否逐步都相同（Table 4）；H3 第一下与五步合计是否相同（Table 5）。这里的 <i>p</i> 值表示数据对“相同”这个假设有多不相容，不是赚钱概率。</li>
+      </ol>
+      <div class="journey-output"><b>真正留下的文件：</b><code>data/processed/.../股票/日期.parquet</code> 是每日窄变量表；<code>manifest.csv</code> 是文件清单；<code>outputs/.../coefficients/</code> 有系数与效应，<code>hypothesis_tests/</code> 有检验，<code>tables/</code> 有 Table 2–5 对应汇总。这里按股票汇集已观察月份来解释历史关系；下一站 Day 4 才用严格按时间滚动的方案专门考察未来预测增益。</div>
+    </article>
+    <article class="journey-script"><h4>第 2 个脚本：<code>scripts/run_paper_reproduction.py</code></h4><p><span class="journey-key">主要做什么</span>像一位总调度员，检查逐笔、3 秒、20,000 股三套月度结果，补上论文附录的 100 毫秒观察，再安排绘图与核查。</p><p><span class="journey-key">调用谁</span><code>monthly</code>（“检查或运行一种观察时钟的月度模型”）会调用前面的 <code>run_pipeline.py</code>；主函数还依次启动 <code>build_paper_data.py</code>、<code>build_hourly_panel.py</code>、<code>build_paper_figures.py</code> 和 <code>audit_paper_outputs.py</code>。其中 <code>build_paper_data.py</code> 调用 <code>src/paper_data.py</code> 的 <code>build_event_day</code>（“补齐 100 毫秒和成交前后的小照片”）；<code>build_paper_figures.py</code> 调用 <code>src/plot_data.py</code> 的制图数据函数及 <code>src/plotting.py</code> 的 <code>PaperPlotter</code>（“按图注把表画成图”）。</p><div class="journey-output"><b>留下：</b>论文对应的表、图、图注和一致性审计。总入口会保护已经完成且配置一致的结果，不会默认覆盖它们。</div></article>
+    <!--STAGE_2_VISUALS-->
+    <!--STAGE_2_NOTES-->
+  </div></details>
+
+  <details class="journey-stage" open><summary>第三站：检查预测——旧题里有规律，新日子还能猜对吗？</summary><div class="journey-body">
+    <p>只在已看过的数据里找到关系，好比背熟练习题；真正要看的是后面的交易日。这里“样本外”指没有拿来训练当前预测的日子，但本项目后段仍属于同一个已观察月份，不是全新月份盲测。</p>
+    <article class="journey-script"><h4>本阶段脚本：<code>scripts/run_day4_forecast.py</code></h4><p><span class="journey-key">主要做什么</span>把日期按先后分开：只拿目标日之前的日子练习，再给目标日做预测；同一批题目上比较“只看近处”和“近处加远处”谁猜得更准。</p><p><span class="journey-key">调用谁</span>调用 <code>src/forecasting.py</code> 的 <code>historical_design</code>（“只准备当时已经知道的线索”）、<code>make_targets</code>（“准备之后用于对答案的真实变化”）、<code>fit_rolling_models</code>（“用过去日子训练多个版本”）与 <code>forecast_metrics</code>（“量预测误差”）。脚本内的 <code>run_stock</code>（“按股票依次执行”）把它们串起来。</p><div class="journey-output"><b>留下：</b>逐日预测表和误差比较；这一步只检验“猜得怎样”，还没证明“买卖能赚钱”。</div></article>
+    <!--STAGE_3_VISUALS-->
+    <!--STAGE_3_NOTES-->
+  </div></details>
+
+  <details class="journey-stage" open><summary>第四站：模拟交易——猜测变成行动，还要付出买卖成本</summary><div class="journey-body">
+    <p>“预测涨”并不自动等于“现在可以买”。还要先定下何时出手、是否能在看到的价格成交，以及当天买入的股票能否当天卖出。下面每个 Day 都在接前一日留下的东西，不是重做一套数据。</p>
+    <article class="journey-script"><h4>第 1 个脚本：<code>scripts/run_day5_signals.py</code>（先定规则）</h4><p><span class="journey-key">主要做什么</span>只在专门留出的验证日上决定“预测到多大变化才行动、两次行动隔多久、一天最多行动几次”，随后锁定规则。</p><p><span class="journey-key">调用谁</span><code>src/strategy/signals.py</code> 的 <code>select_causal_input</code>（“只拿当时已经知道的列，不偷看答案”）与 <code>run_day</code>（“逐条预测生成买、卖或不动的意图”）；脚本内的 <code>lock_rules</code>（“把门槛写死留证据”）保存最终规则。</p><div class="journey-output"><b>留下：</b>不能根据后面测试成绩临时改动的规则文件，以及验证日的信号记录。</div></article>
+    <article class="journey-script"><h4>第 2 个脚本：<code>scripts/run_day6_execution.py</code>（试着执行）</h4><p><span class="journey-key">主要做什么</span>让“想买卖”经过真实时间和价格检查：等一小段延迟，再看那时的买一卖一报价，并记现金与持仓。</p><p><span class="journey-key">调用谁</span><code>src/strategy/quotes.py</code> 的 <code>build_l1_timeline</code>（“建最靠前买卖价的毫秒时间表”）、<code>lookup_delayed_quote</code>（“去延迟后的时点找报价”）；<code>src/strategy/execution.py</code> 的 <code>run_execution_day</code>（“按成交规则和账户限制逐笔记账”）。这里的 <code>L1</code> 就是第一档报价，不是全部 20 档。</p><div class="journey-output"><b>留下：</b>试运行的成交明细、账户余额和报价核查；A 股当天买入不能当天卖出的限制也被记入。</div></article>
+    <article class="journey-script"><h4>第 3 个脚本：<code>scripts/run_day7_backtest.py</code>（只跑一次正式后段）</h4><p><span class="journey-key">主要做什么</span>拿前面锁定的规则，在留出的后八个交易日模拟买卖，并和“同样起始资金与持仓、但不主动交易”的账户比较。</p><p><span class="journey-key">调用谁</span><code>src/strategy/backtest.py</code> 的 <code>load_locked_rules</code>（“读回锁定规则”）、<code>locked_cases</code>（“列出事先规定的测试方案”）、<code>run_stock_day</code>（“按股票和日期执行一遍”）、<code>summarize_ashare</code>（“汇总 A 股账户成绩”）。</p><div class="journey-output"><b>留下：</b>八日后段的逐日与汇总成绩。这里的 <code>Holdout</code> 是留到最后评估的那段日子，仍在已观察月份内。</div></article>
+    <article class="journey-script"><h4>第 4 个脚本：<code>scripts/run_day8_stress_audit.py</code>（看哪里会失效）</h4><p><span class="journey-key">主要做什么</span>把费用、等待时间、可买卖数量等条件调得更苛刻，查利润是否很脆弱、亏损是否集中在少数股票。</p><p><span class="journey-key">调用谁</span><code>src/strategy/stress_audit.py</code> 的 <code>run_stress_day</code>（“在一种压力条件下重演一天”）、<code>summarize_stress</code>（“汇总各条件成绩”）、<code>daily_fill_attribution</code>（“追查哪天哪只股票贡献了盈亏”）。这不是重新挑一个最会赚钱的规则。</p><div class="journey-output"><b>留下：</b>成本阶梯、失效位置和股票集中度检查。</div></article>
+    <!--STAGE_4_VISUALS-->
+    <!--STAGE_4_NOTES-->
+  </div></details>
+
+  <details class="journey-stage" open><summary>第五站：最终验收——逐项对账，诚实交付</summary><div class="journey-body">
+    <p>最后不再换参数、不再重做模型或交易实验，只检查前面留下的证据能不能互相对上，就像交作业前核对页码、答案和原始草稿。</p>
+    <article class="journey-script"><h4>本阶段脚本：<code>scripts/run_day9_synthesis.py</code></h4><p><span class="journey-key">主要做什么</span>把前八日的验收、表格、图片、测试记录放在一起；每一个报告数字都要能找到原来的文件。</p><p><span class="journey-key">调用谁</span>主要函数也在脚本自身：<code>verify_stage_chain</code>（“检查 Day 1–8 是否全部通过”）、<code>collect_evidence</code>（“从已保存的表里取数并登记来源”）、<code>verify_integrity</code>（“比对文件清单和指纹，确认旧成果没被改”）。它只从 <code>src/strategy/backtest.py</code> 借用 <code>sha256</code>（“给文件算版本指纹”），没有调用一个隐藏的“自动得出结论”模型。</p><div class="journey-output"><b>留下：</b><code>outputs/day9_final/</code> 里的总指标表、总览图、导师摘要、汇报大纲和验收结果。</div></article>
+    <!--STAGE_5_VISUALS-->
+    <!--STAGE_5_NOTES-->
+  </div></details>
+  <p class="callout">读法建议：先看每站的“主要做什么”，立刻在同一站展开对应方法、公式和源码；不需要在章节之间来回跳。脚本不是彼此全部直接调用：有的是“前一个脚本写文件，后一个脚本读文件”的接力。</p>
+</section>
